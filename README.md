@@ -1,10 +1,16 @@
-# cnvhk-drop
+<p align="center">
+  <img src="assets/icon.png" width="96" height="96" alt="FrostDrop Icon">
+</p>
 
-极简轻量私有文件与文字中转站，专为替代繁琐的临时传输工具而生。
+<h1 align="center">FrostDrop 霜传</h1>
+
+<p align="center">极简轻量私有文件与文字中转站，专为替代繁琐的临时传输工具而生。</p>
+
+---
 
 * **Go 单文件服务端**（纯标准库、零外部依赖，常驻仅占约 2MB 内存，流式落盘不吃内存）
 * **凛冬霜雪（Winter Frost）Web PWA**：暗夜极光毛玻璃界面 + 可开关飘雪背景，手机/平板可“添加到主屏幕”免链接直接点击下载/复制文字，支持 SSE 实时刷新
-* **Windows WPF 桌面悬浮窗**：无边框胶囊悬浮条，拖拽文件即传、实时进度与网速显示、静置贴边自动半透明隐藏、一键发送剪贴板（文字/图片/文件）、统一暗黑托盘菜单与开机自启
+* **Windows WPF 桌面悬浮窗**：无边框胶囊悬浮条，拖拽文件即传、实时进度与网速显示、静置贴边自动半透明隐藏、展开/收起位置精确还原、一键发送剪贴板（文字/图片/文件）、统一暗黑托盘菜单与开机自启
 * **自动清理防爆盘**：默认保留 7 天自动物理删除，并支持最大磁盘容量上限兜底
 
 ---
@@ -12,7 +18,7 @@
 ## 1. 服务端部署（Linux）
 
 ### 编译或使用 Release 二进制
-从 [Releases](../../releases) 下载 `cnvhk-drop-linux-amd64` 放到 `/usr/local/bin/cnvhk-drop` 并赋予执行权限，或自行编译：
+从 [Releases](../../releases) 下载 `frostdrop-linux-amd64` 放到 `/usr/local/bin/cnvhk-drop` 并赋予执行权限，或自行编译：
 
 ```bash
 cd server
@@ -36,7 +42,7 @@ sudo systemctl enable --now cnvhk-drop
 
 ## 2. Windows 桌面悬浮窗使用
 
-1. 从 [Releases](../../releases) 下载 `CnvhkDrop-win-x64.zip` 解压（需 `.NET 8 Desktop Runtime`）。
+1. 从 [Releases](../../releases) 下载 `FrostDrop-win-x64.zip` 解压（需 `.NET 8 Desktop Runtime`）。
 2. 将 `config.example.json` 重命名为 `config.json`，填入你的服务地址与访问口令：
    ```json
    {
@@ -45,10 +51,10 @@ sudo systemctl enable --now cnvhk-drop
      "downloadDir": ""
    }
    ```
-3. 运行 `CnvhkDrop.exe`：
+3. 运行 `FrostDrop.exe`：
    * 直接把文件拖到悬浮条上即可无压缩上传；
    * 点击剪贴板图标可一键发送当前剪贴板文字/截图/文件；
-   * 展开抽屉可查看并直接复制文字或下载文件到系统“下载”目录；
+   * 展开抽屉可查看并直接复制文字或下载文件到系统“下载”目录，收起自动回到原位；
    * 右键系统托盘图标可开关**贴边自动隐藏**、**冬日雪花效果**、**开机自启**。
 
 ---

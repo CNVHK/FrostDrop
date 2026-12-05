@@ -173,6 +173,9 @@ namespace CnvhkDrop
         private bool _snowEnabled = true;
         private bool _isTucked;
         private double _anchorLeft;
+        private double _savedPillLeft;
+        private double _savedPillTop;
+        private bool _draggedWhileExpanded;
 
         private const double PillW = 256.0;
         private const double PillH = 72.0;
@@ -335,12 +338,27 @@ namespace CnvhkDrop
 
             _tray = new WinForms.NotifyIcon
             {
-                Icon = CreateTrayIcon(),
-                Text = "CNVHK 凛冬闪传",
+                Icon = LoadTrayIcon(),
+                Text = "FrostDrop 霜传",
                 Visible = true,
                 ContextMenuStrip = menu
             };
             _tray.MouseClick += (s, e) => { if (e.Button == WinForms.MouseButtons.Left) ToggleVisibility(); };
+        }
+
+        private static Icon LoadTrayIcon()
+        {
+            try
+            {
+                var info = System.Windows.Application.GetResourceStream(new Uri("pack://application:,,,/Assets/app.ico"));
+                if (info != null)
+                {
+                    using var s = info.Stream;
+                    return new Icon(s, new System.Drawing.Size(32, 32));
+                }
+            }
+            catch { }
+            return CreateTrayIcon();
         }
 
         private static Icon CreateTrayIcon()
@@ -441,7 +459,14 @@ namespace CnvhkDrop
             {
                 WakeFromIdle();
                 DragMove();
-                _anchorLeft = Left;
+                if (_expanded)
+                {
+                    _draggedWhileExpanded = true;
+                }
+                else
+                {
+                    _anchorLeft = Left;
+                }
             }
         }
 
@@ -451,6 +476,9 @@ namespace CnvhkDrop
             var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
             if (_expanded)
             {
+                _savedPillLeft = _isTucked ? _anchorLeft : Left;
+                _savedPillTop = Top;
+                _draggedWhileExpanded = false;
                 WakeFromIdle();
                 ShellBorder.CornerRadius = new CornerRadius(18);
                 DrawerPanel.Visibility = Visibility.Visible;
@@ -468,6 +496,12 @@ namespace CnvhkDrop
                 ShellBorder.CornerRadius = new CornerRadius(26);
                 AnimateProp(WidthProperty, PillW, 220);
                 AnimateProp(HeightProperty, PillH, 220);
+                if (!_draggedWhileExpanded)
+                {
+                    AnimateProp(LeftProperty, _savedPillLeft, 220);
+                    AnimateProp(TopProperty, _savedPillTop, 220);
+                    _anchorLeft = _savedPillLeft;
+                }
                 ExpandChevronRotate.BeginAnimation(RotateTransform.AngleProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(220)) { EasingFunction = ease });
                 ScheduleIdleHide();
             }
@@ -917,16 +951,17 @@ namespace CnvhkDrop
         private static bool IsAutoStartEnabled()
         {
             using var k = Registry.CurrentUser.OpenSubKey(RunKey, false);
-            return k?.GetValue("CnvhkDrop") != null;
+            return k?.GetValue("FrostDrop") != null;
         }
 
         private void ToggleAutoStart()
         {
             using var k = Registry.CurrentUser.OpenSubKey(RunKey, true);
             if (k == null) return;
+            k.DeleteValue("CnvhkDrop", false);
             if (IsAutoStartEnabled())
             {
-                k.DeleteValue("CnvhkDrop", false);
+                k.DeleteValue("FrostDrop", false);
                 if (_autoStartMenuItem != null) _autoStartMenuItem.Checked = false;
             }
             else
@@ -934,7 +969,7 @@ namespace CnvhkDrop
                 string exePath = Environment.ProcessPath ?? Process.GetCurrentProcess().MainModule?.FileName ?? "";
                 if (!string.IsNullOrEmpty(exePath))
                 {
-                    k.SetValue("CnvhkDrop", $"\"{exePath}\"");
+                    k.SetValue("FrostDrop", $"\"{exePath}\"");
                     if (_autoStartMenuItem != null) _autoStartMenuItem.Checked = true;
                 }
             }

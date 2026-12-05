@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/rand"
 	"crypto/subtle"
+	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -351,6 +352,12 @@ func main() {
 		_, _ = io.WriteString(w, iconSVG)
 	})
 
+	mux.HandleFunc("/icon.png", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		_, _ = w.Write(iconPNG)
+	})
+
 	mux.HandleFunc("/api/login", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -670,20 +677,23 @@ func getenv(k, def string) string {
 	return def
 }
 
+//go:embed icon.png
+var iconPNG []byte
+
 const iconSVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#0f172a"/><path d="M32 14v24m0 0l-9-9m9 9l9-9M16 44v4a4 4 0 004 4h24a4 4 0 004-4v-4" stroke="#38bdf8" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>`
 
 const manifestJSON = `{
-  "name": "CNVHK 中转站",
-  "short_name": "中转站",
+  "name": "FrostDrop 霜传",
+  "short_name": "FrostDrop",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#0b1120",
   "theme_color": "#0f172a",
   "icons": [
     {
-      "src": "/icon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml"
+      "src": "/icon.png",
+      "sizes": "192x192",
+      "type": "image/png"
     }
   ]
 }`
@@ -695,8 +705,8 @@ const indexHTML = `<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <meta name="theme-color" content="#070d19">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<title>CNVHK 凛冬中转站</title>
-<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<title>FrostDrop 霜传</title>
+<link rel="icon" href="/icon.png" type="image/png">
 <link rel="manifest" href="/manifest.json">
 <style>
   :root {
@@ -873,8 +883,8 @@ const indexHTML = `<!DOCTYPE html>
   <span>松手立即无压缩上传</span>
 </div>
 <div id="loginView" class="login-box" style="display:none;">
-  <img src="/icon.svg" width="46" height="46" alt="">
-  <h2 style="margin:12px 0 4px;font-size:19px;">CNVHK 凛冬中转站</h2>
+  <img src="/icon.png" width="52" height="52" style="border-radius:13px;" alt="">
+  <h2 style="margin:12px 0 4px;font-size:19px;">FrostDrop 霜传</h2>
   <div class="hint">输入访问口令，一次登录长期有效</div>
   <input id="tokenInput" type="password" placeholder="访问口令" onkeydown="if(event.key==='Enter')doLogin()">
   <button class="btn btn-primary" style="width:100%;justify-content:center;" onclick="doLogin()">进入中转站</button>
@@ -884,8 +894,8 @@ const indexHTML = `<!DOCTYPE html>
 <div id="appView" class="wrap" style="display:none;">
   <header>
     <div class="brand">
-      <img src="/icon.svg" alt="">
-      <span>CNVHK 中转站</span>
+      <img src="/icon.png" style="border-radius:7px;" alt="">
+      <span>FrostDrop</span>
       <span class="badge">7天自动清理</span>
     </div>
     <div class="header-btns">
