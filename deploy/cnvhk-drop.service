@@ -1,0 +1,18 @@
+[Unit]
+Description=CNVHK Private File & Text Drop Relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=DROP_ADDR=127.0.0.1:18080
+Environment=DROP_DATA_DIR=/var/lib/cnvhk-drop
+Environment=DROP_TOKEN=change-me-to-strong-token
+Environment=DROP_TTL_DAYS=7
+Environment=DROP_MAX_GB=20
+ExecStart=/usr/local/bin/cnvhk-drop
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,10 @@
+bin/
+obj/
+release/
+*.exe
+*.dll
+*.pdb
+*.zip
+config.json
+.vs/
+*.user
