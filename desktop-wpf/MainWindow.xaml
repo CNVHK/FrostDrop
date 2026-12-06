@@ -143,7 +143,7 @@
                 <Canvas x:Name="SnowCanvas" Grid.RowSpan="2" IsHitTestVisible="False" ClipToBounds="True"/>
 
                 <!-- Top Floating Pill Header -->
-                <Grid Grid.Row="0" Background="Transparent" MouseLeftButtonDown="Header_MouseLeftButtonDown" Cursor="SizeAll">
+                <Grid x:Name="HeaderGrid" Grid.Row="0" Background="Transparent" MouseLeftButtonDown="Header_MouseLeftButtonDown" Cursor="SizeAll">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="*"/>
@@ -258,15 +258,23 @@
                 </Grid>
 
                 <!-- Drag Overlay with Animated Upload Arrow -->
-                <Border x:Name="DragOverlay" Grid.RowSpan="2" Background="#E80B1528" Visibility="Collapsed" Opacity="0" IsHitTestVisible="False">
+                <Border x:Name="DragOverlay" Grid.RowSpan="2" CornerRadius="26" BorderBrush="#667DD3FC" BorderThickness="1" Visibility="Collapsed" Opacity="0" IsHitTestVisible="False">
+                    <Border.Background>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                            <GradientStop Color="#FF0E1B33" Offset="0"/>
+                            <GradientStop Color="#FF0A1324" Offset="1"/>
+                        </LinearGradientBrush>
+                    </Border.Background>
                     <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Orientation="Horizontal">
-                        <Path Width="16" Height="16" Stretch="Uniform" Stroke="#7DD3FC" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
-                              Margin="0,0,8,0" Data="M12 17V3m0 0l-5 5m5-5l5 5M4 20h16">
-                            <Path.RenderTransform>
-                                <TranslateTransform x:Name="DropArrowTransform" Y="0"/>
-                            </Path.RenderTransform>
-                        </Path>
-                        <TextBlock Text="松手立即无压缩上传" Foreground="#BAE6FD" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <Border Width="26" Height="26" CornerRadius="13" Background="#2838BDF8" BorderBrush="#557DD3FC" BorderThickness="1" Margin="0,0,9,0">
+                            <Path Width="13" Height="13" Stretch="Uniform" Stroke="#BAE6FD" StrokeThickness="2.1" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                  Data="M12 17V3m0 0l-5 5m5-5l5 5M4 20h16">
+                                <Path.RenderTransform>
+                                    <TranslateTransform x:Name="DropArrowTransform" Y="0"/>
+                                </Path.RenderTransform>
+                            </Path>
+                        </Border>
+                        <TextBlock Text="松手即传" Foreground="#E0F2FE" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
                     </StackPanel>
                 </Border>
             </Grid>

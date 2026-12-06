@@ -482,6 +482,7 @@ namespace CnvhkDrop
                 _draggedWhileExpanded = false;
                 WakeFromIdle();
                 ShellBorder.CornerRadius = new CornerRadius(18);
+                DragOverlay.CornerRadius = new CornerRadius(18);
                 DrawerPanel.Visibility = Visibility.Visible;
                 AnimateProp(WidthProperty, CardW, 220);
                 AnimateProp(HeightProperty, CardH, 220);
@@ -495,6 +496,7 @@ namespace CnvhkDrop
                 _pollTimer.Stop();
                 DrawerPanel.Visibility = Visibility.Collapsed;
                 ShellBorder.CornerRadius = new CornerRadius(26);
+                DragOverlay.CornerRadius = new CornerRadius(26);
                 AnimateProp(WidthProperty, PillW, 220);
                 AnimateProp(HeightProperty, PillH, 220);
                 if (!_draggedWhileExpanded)
@@ -555,10 +557,11 @@ namespace CnvhkDrop
                 e.Effects = System.Windows.DragDropEffects.Copy;
                 WakeFromIdle();
                 ShellBorder.BorderBrush = new SolidColorBrush((MediaColor)System.Windows.Media.ColorConverter.ConvertFromString("#7DD3FC"));
+                HeaderGrid.Visibility = Visibility.Hidden;
+                if (_expanded) DrawerPanel.Opacity = 0.15;
                 DragOverlay.Visibility = Visibility.Visible;
                 DragOverlay.BeginAnimation(OpacityProperty, new DoubleAnimation(1.0, TimeSpan.FromMilliseconds(140)));
                 ((Storyboard)FindResource("DropBounceStory")).Begin();
-                SetStatus("松手立即上传", "#7DD3FC", "#38BDF8");
             }
         }
 
@@ -568,6 +571,8 @@ namespace CnvhkDrop
             ((Storyboard)FindResource("DropBounceStory")).Stop();
             DragOverlay.Visibility = Visibility.Collapsed;
             DragOverlay.Opacity = 0;
+            HeaderGrid.Visibility = Visibility.Visible;
+            DrawerPanel.Opacity = 1.0;
             SetStatus("拖入文件即传");
             ScheduleIdleHide();
         }
@@ -578,6 +583,8 @@ namespace CnvhkDrop
             ((Storyboard)FindResource("DropBounceStory")).Stop();
             DragOverlay.Visibility = Visibility.Collapsed;
             DragOverlay.Opacity = 0;
+            HeaderGrid.Visibility = Visibility.Visible;
+            DrawerPanel.Opacity = 1.0;
             if (e.Data.GetData(System.Windows.DataFormats.FileDrop) is string[] files && files.Length > 0)
             {
                 await UploadFilesAsync(files);
