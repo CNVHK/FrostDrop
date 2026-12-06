@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math/big"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -23,6 +25,7 @@ import (
 
 type Item struct {
 	ID         string `json:"id"`
+	Code       string `json:"code,omitempty"`
 	Type       string `json:"type"` // "file" | "text"
 	Text       string `json:"text,omitempty"`
 	Filename   string `json:"filename,omitempty"`
@@ -78,7 +81,45 @@ func (s *Store) load() error {
 		}
 	}
 	s.items = items
+	now := time.Now().Unix()
+	changed := false
+	for i := range s.items {
+		if s.items[i].ExpiresAt > now && s.items[i].Code == "" {
+			s.items[i].Code = s.generateUniqueCodeLocked()
+			changed = true
+		}
+	}
+	if changed {
+		return s.saveLocked()
+	}
 	return nil
+}
+
+func (s *Store) generateUniqueCodeLocked() string {
+	now := time.Now().Unix()
+	used := make(map[string]struct{}, len(s.items))
+	for _, it := range s.items {
+		if it.ExpiresAt > now && it.Code != "" {
+			used[it.Code] = struct{}{}
+		}
+	}
+	for i := 0; i < 64; i++ {
+		n, err := rand.Int(rand.Reader, big.NewInt(10000))
+		if err != nil {
+			continue
+		}
+		code := fmt.Sprintf("%04d", n.Int64())
+		if _, exists := used[code]; !exists {
+			return code
+		}
+	}
+	for n := 0; n < 10000; n++ {
+		code := fmt.Sprintf("%04d", n)
+		if _, exists := used[code]; !exists {
+			return code
+		}
+	}
+	return "0000"
 }
 
 func (s *Store) saveLocked() error {
@@ -121,11 +162,26 @@ func (s *Store) Get(id string) (Item, bool) {
 	return Item{}, false
 }
 
-func (s *Store) Add(it Item) error {
+func (s *Store) GetByCode(code string) (Item, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	now := time.Now().Unix()
+	for _, it := range s.items {
+		if it.ExpiresAt > now && it.Code != "" && subtle.ConstantTimeCompare([]byte(it.Code), []byte(code)) == 1 {
+			return it, true
+		}
+	}
+	return Item{}, false
+}
+
+func (s *Store) Add(it Item) (Item, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if it.Code == "" {
+		it.Code = s.generateUniqueCodeLocked()
+	}
 	s.items = append([]Item{it}, s.items...)
-	return s.saveLocked()
+	return it, s.saveLocked()
 }
 
 func (s *Store) Delete(id string) (bool, error) {
@@ -291,6 +347,152 @@ func isAuthorized(r *http.Request, token string) bool {
 	return false
 }
 
+type ipRecord struct {
+	fails       []time.Time
+	lockedUntil time.Time
+}
+
+type RateLimiter struct {
+	mu           sync.Mutex
+	ips          map[string]*ipRecord
+	globalFails  []time.Time
+	globalPaused time.Time
+}
+
+func NewRateLimiter() *RateLimiter {
+	return &RateLimiter{ips: make(map[string]*ipRecord)}
+}
+
+func (rl *RateLimiter) Check(ip string, checkGlobal bool) (bool, string) {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	now := time.Now()
+	if checkGlobal && now.Before(rl.globalPaused) {
+		return false, "已触发防爆破保护，请稍后再试"
+	}
+	if rec, ok := rl.ips[ip]; ok && now.Before(rec.lockedUntil) {
+		mins := int(time.Until(rec.lockedUntil).Minutes()) + 1
+		return false, fmt.Sprintf("尝试次数过多，请 %d 分钟后再试", mins)
+	}
+	return true, ""
+}
+
+func (rl *RateLimiter) RecordFail(ip string, countGlobal bool) {
+	rl.mu.Lock()
+	now := time.Now()
+	rec, ok := rl.ips[ip]
+	if !ok {
+		rec = &ipRecord{}
+		rl.ips[ip] = rec
+	}
+	cutoffIP := now.Add(-15 * time.Minute)
+	kept := rec.fails[:0]
+	for _, t := range rec.fails {
+		if t.After(cutoffIP) {
+			kept = append(kept, t)
+		}
+	}
+	kept = append(kept, now)
+	rec.fails = kept
+	if len(rec.fails) >= 5 {
+		rec.lockedUntil = now.Add(15 * time.Minute)
+		rec.fails = nil
+	}
+	if countGlobal {
+		cutoffG := now.Add(-10 * time.Minute)
+		gKept := rl.globalFails[:0]
+		for _, t := range rl.globalFails {
+			if t.After(cutoffG) {
+				gKept = append(gKept, t)
+			}
+		}
+		gKept = append(gKept, now)
+		rl.globalFails = gKept
+		if len(rl.globalFails) > 30 {
+			rl.globalPaused = now.Add(10 * time.Minute)
+			rl.globalFails = nil
+		}
+	}
+	rl.mu.Unlock()
+	time.Sleep(300 * time.Millisecond)
+}
+
+func (rl *RateLimiter) Reset(ip string) {
+	rl.mu.Lock()
+	delete(rl.ips, ip)
+	rl.mu.Unlock()
+}
+
+type dlTicket struct {
+	itemID    string
+	expiresAt time.Time
+}
+
+type TicketStore struct {
+	mu      sync.Mutex
+	tickets map[string]dlTicket
+}
+
+func NewTicketStore() *TicketStore {
+	return &TicketStore{tickets: make(map[string]dlTicket)}
+}
+
+func (ts *TicketStore) Mint(itemID string) string {
+	var b [32]byte
+	_, _ = rand.Read(b[:])
+	tok := hex.EncodeToString(b[:])
+	now := time.Now()
+	ts.mu.Lock()
+	for k, v := range ts.tickets {
+		if now.After(v.expiresAt) {
+			delete(ts.tickets, k)
+		}
+	}
+	ts.tickets[tok] = dlTicket{itemID: itemID, expiresAt: now.Add(5 * time.Minute)}
+	ts.mu.Unlock()
+	return tok
+}
+
+func (ts *TicketStore) Verify(tok string) (string, bool) {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	t, ok := ts.tickets[tok]
+	if !ok || time.Now().After(t.expiresAt) {
+		delete(ts.tickets, tok)
+		return "", false
+	}
+	return t.itemID, true
+}
+
+func clientIP(r *http.Request) string {
+	if ip := strings.TrimSpace(r.Header.Get("X-Real-IP")); ip != "" {
+		return ip
+	}
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		parts := strings.Split(xff, ",")
+		if ip := strings.TrimSpace(parts[0]); ip != "" {
+			return ip
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err == nil {
+		return host
+	}
+	return r.RemoteAddr
+}
+
+func isFourDigits(s string) bool {
+	if len(s) != 4 {
+		return false
+	}
+	for i := 0; i < 4; i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
@@ -318,6 +520,8 @@ func main() {
 		log.Fatalf("init store failed: %v", err)
 	}
 	broker := NewBroker()
+	limiter := NewRateLimiter()
+	tickets := NewTicketStore()
 
 	store.Cleanup()
 	go func() {
@@ -363,6 +567,11 @@ func main() {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
+		ip := clientIP(r)
+		if ok, msg := limiter.Check(ip, false); !ok {
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": msg})
+			return
+		}
 		var req struct {
 			Token string `json:"token"`
 		}
@@ -371,9 +580,11 @@ func main() {
 			return
 		}
 		if !checkToken(strings.TrimSpace(req.Token), token) {
+			limiter.RecordFail(ip, false)
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "口令错误"})
 			return
 		}
+		limiter.Reset(ip)
 		secure := r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 		http.SetCookie(w, &http.Cookie{
 			Name:     "drop_token",
@@ -385,6 +596,85 @@ func main() {
 			SameSite: http.SameSiteLaxMode,
 		})
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("/api/pickup", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		ip := clientIP(r)
+		if ok, msg := limiter.Check(ip, true); !ok {
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": msg})
+			return
+		}
+		var req struct {
+			Code string `json:"code"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求格式错误"})
+			return
+		}
+		code := strings.TrimSpace(req.Code)
+		if !isFourDigits(code) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请输入 4 位数字取件码"})
+			return
+		}
+		it, found := store.GetByCode(code)
+		if !found {
+			limiter.RecordFail(ip, true)
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "取件码无效或已过期"})
+			return
+		}
+		limiter.Reset(ip)
+		if it.Type == "text" {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"type":       "text",
+				"text":       it.Text,
+				"sender":     it.Sender,
+				"created_at": it.CreatedAt,
+				"expires_at": it.ExpiresAt,
+			})
+			return
+		}
+		t := tickets.Mint(it.ID)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"type":         "file",
+			"filename":     it.Filename,
+			"size":         it.Size,
+			"mime":         it.Mime,
+			"download_url": "/api/pickup/download?ticket=" + url.QueryEscape(t),
+			"expires_at":   it.ExpiresAt,
+		})
+	})
+
+	mux.HandleFunc("/api/pickup/download", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		tok := strings.TrimSpace(r.URL.Query().Get("ticket"))
+		itemID, ok := tickets.Verify(tok)
+		if !ok {
+			http.Error(w, "下载凭证已过期，请重新输入取件码", http.StatusUnauthorized)
+			return
+		}
+		it, found := store.Get(itemID)
+		if !found || it.Type != "file" || it.StoredName == "" {
+			http.NotFound(w, r)
+			return
+		}
+		fullPath := filepath.Join(store.filesDir, it.StoredName)
+		if _, err := os.Stat(fullPath); err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		encodedName := url.PathEscape(it.Filename)
+		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"; filename*=UTF-8''%s", it.Filename, encodedName))
+		if it.Mime != "" {
+			w.Header().Set("Content-Type", it.Mime)
+		}
+		http.ServeFile(w, r, fullPath)
 	})
 
 	mux.HandleFunc("/api/logout", func(w http.ResponseWriter, r *http.Request) {
@@ -487,7 +777,8 @@ func main() {
 			CreatedAt: now.Unix(),
 			ExpiresAt: now.Add(store.ttl).Unix(),
 		}
-		if err := store.Add(it); err != nil {
+		it, err = store.Add(it)
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -575,7 +866,8 @@ func main() {
 				CreatedAt:  now.Unix(),
 				ExpiresAt:  now.Add(store.ttl).Unix(),
 			}
-			if err := store.Add(it); err != nil {
+			it, err = store.Add(it)
+			if err != nil {
 				_ = os.Remove(dstPath)
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
@@ -856,6 +1148,33 @@ const indexHTML = `<!DOCTYPE html>
     background: rgba(7, 13, 25, 0.7); color: var(--text); font-size: 15px; margin: 16px 0; outline: none;
   }
   .login-box input:focus { border-color: var(--accent); }
+  .code-grid { display: flex; justify-content: center; gap: 10px; margin: 18px 0 16px; }
+  .code-digit {
+    width: 56px; height: 64px; text-align: center; font-size: 26px; font-weight: 700;
+    border-radius: 14px; border: 1px solid var(--border);
+    background: rgba(7, 13, 25, 0.72); color: var(--ice); outline: none;
+    transition: border-color .18s, box-shadow .18s, transform .15s;
+    margin: 0 !important; padding: 0 !important;
+  }
+  .code-digit:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(56,189,248,0.2); transform: translateY(-2px); }
+  .switch-link {
+    display: inline-block; margin-top: 16px; font-size: 12.5px; color: var(--muted);
+    cursor: pointer; text-decoration: none; transition: color .18s;
+  }
+  .switch-link:hover { color: var(--ice); }
+  .pickup-result {
+    margin-top: 16px; padding: 14px; border-radius: 14px; text-align: left;
+    background: rgba(7, 13, 25, 0.62); border: 1px solid var(--border-bright);
+    animation: fadeSlideUp .25s ease;
+  }
+  .code-badge {
+    display: inline-flex; align-items: center; gap: 4px;
+    background: rgba(56, 189, 248, 0.16); color: var(--ice);
+    border: 1px solid rgba(125, 211, 252, 0.32); border-radius: 8px;
+    padding: 2px 8px; font-size: 11.5px; font-weight: 700; letter-spacing: 0.8px;
+    cursor: pointer; transition: all .15s;
+  }
+  .code-badge:hover { background: rgba(56, 189, 248, 0.28); border-color: var(--accent); }
   .toast {
     position: fixed; bottom: 26px; left: 50%; transform: translateX(-50%) translateY(8px);
     background: rgba(15, 25, 45, 0.9); color: #fff; padding: 9px 18px; border-radius: 999px;
@@ -882,13 +1201,31 @@ const indexHTML = `<!DOCTYPE html>
   <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17V3m0 0l-5 5m5-5l5 5M4 19h16"/></svg>
   <span>松手立即无压缩上传</span>
 </div>
+<div id="pickupView" class="login-box" style="display:none;max-width:390px;">
+  <img src="/icon.png" width="52" height="52" style="border-radius:13px;" alt="">
+  <h2 style="margin:12px 0 4px;font-size:19px;">FrostDrop 霜传</h2>
+  <div class="hint">输入 4 位取件码提取文件或文字</div>
+  <div id="pickupInputArea">
+    <div class="code-grid" id="codeGrid">
+      <input class="code-digit" type="text" inputmode="numeric" maxlength="1" autocomplete="off">
+      <input class="code-digit" type="text" inputmode="numeric" maxlength="1" autocomplete="off">
+      <input class="code-digit" type="text" inputmode="numeric" maxlength="1" autocomplete="off">
+      <input class="code-digit" type="text" inputmode="numeric" maxlength="1" autocomplete="off">
+    </div>
+    <button class="btn btn-primary" style="width:100%;justify-content:center;" onclick="doPickup()">立即提取</button>
+    <div id="pickupErr" style="color:var(--danger);font-size:12px;margin-top:10px;min-height:16px;"></div>
+  </div>
+  <div id="pickupResult" class="pickup-result" style="display:none;"></div>
+  <a class="switch-link" onclick="showLoginView()">主人密钥登录 →</a>
+</div>
 <div id="loginView" class="login-box" style="display:none;">
   <img src="/icon.png" width="52" height="52" style="border-radius:13px;" alt="">
   <h2 style="margin:12px 0 4px;font-size:19px;">FrostDrop 霜传</h2>
-  <div class="hint">输入访问口令，一次登录长期有效</div>
+  <div class="hint">输入主人访问口令，一次登录长期有效</div>
   <input id="tokenInput" type="password" placeholder="访问口令" onkeydown="if(event.key==='Enter')doLogin()">
   <button class="btn btn-primary" style="width:100%;justify-content:center;" onclick="doLogin()">进入中转站</button>
-  <div id="loginErr" style="color:var(--danger);font-size:12px;margin-top:10px;"></div>
+  <div id="loginErr" style="color:var(--danger);font-size:12px;margin-top:10px;min-height:16px;"></div>
+  <a class="switch-link" onclick="showPickupView()">← 返回取件码</a>
 </div>
 
 <div id="appView" class="wrap" style="display:none;">
@@ -1010,16 +1347,117 @@ function fallbackCopy(txt) {
   try { document.execCommand('copy'); toast('已复制到剪贴板'); } catch(e) { toast('复制失败，请手动长按'); }
   document.body.removeChild(ta);
 }
+function showPickupView() {
+  document.getElementById('loginView').style.display = 'none';
+  document.getElementById('appView').style.display = 'none';
+  document.getElementById('pickupView').style.display = 'block';
+  resetPickup();
+}
+function showLoginView() {
+  document.getElementById('pickupView').style.display = 'none';
+  document.getElementById('appView').style.display = 'none';
+  document.getElementById('loginView').style.display = 'block';
+  setTimeout(() => document.getElementById('tokenInput').focus(), 50);
+}
+function resetPickup() {
+  document.getElementById('pickupInputArea').style.display = 'block';
+  document.getElementById('pickupResult').style.display = 'none';
+  document.getElementById('pickupResult').innerHTML = '';
+  document.getElementById('pickupErr').textContent = '';
+  const boxes = document.querySelectorAll('#codeGrid .code-digit');
+  boxes.forEach(b => b.value = '');
+  if (boxes[0]) setTimeout(() => boxes[0].focus(), 50);
+}
+(function initCodeBoxes() {
+  const boxes = Array.from(document.querySelectorAll('#codeGrid .code-digit'));
+  boxes.forEach((box, idx) => {
+    box.addEventListener('input', e => {
+      const v = (box.value || '').replace(/\D/g, '');
+      box.value = v.slice(-1);
+      document.getElementById('pickupErr').textContent = '';
+      if (box.value && idx < 3) boxes[idx + 1].focus();
+      if (boxes.every(b => /^\d$/.test(b.value))) doPickup();
+    });
+    box.addEventListener('keydown', e => {
+      if (e.key === 'Backspace' && !box.value && idx > 0) {
+        boxes[idx - 1].value = '';
+        boxes[idx - 1].focus();
+      } else if (e.key === 'Enter') {
+        doPickup();
+      }
+    });
+    box.addEventListener('paste', e => {
+      e.preventDefault();
+      const txt = ((e.clipboardData || window.clipboardData).getData('text') || '').replace(/\D/g, '').slice(0, 4);
+      if (!txt) return;
+      for (let i = 0; i < 4; i++) boxes[i].value = txt[i] || '';
+      if (txt.length === 4) doPickup();
+      else if (boxes[txt.length]) boxes[txt.length].focus();
+    });
+  });
+})();
+async function doPickup() {
+  const boxes = Array.from(document.querySelectorAll('#codeGrid .code-digit'));
+  const code = boxes.map(b => b.value).join('');
+  const errEl = document.getElementById('pickupErr');
+  if (!/^\d{4}$/.test(code)) {
+    errEl.textContent = '请输入完整 4 位数字取件码';
+    return;
+  }
+  errEl.textContent = '';
+  const r = await fetch('/api/pickup', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({code})
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    errEl.textContent = data.error || '提取失败';
+    if (r.status !== 429) {
+      boxes.forEach(b => b.value = '');
+      if (boxes[0]) boxes[0].focus();
+    }
+    return;
+  }
+  document.getElementById('pickupInputArea').style.display = 'none';
+  const resEl = document.getElementById('pickupResult');
+  resEl.style.display = 'block';
+  if (data.type === 'text') {
+    resEl.innerHTML =
+      '<div class="item-head"><span>文本内容</span><span>' + leftDays(data.expires_at) + '</span></div>' +
+      '<div class="item-body" style="margin:10px 0 12px;max-height:220px;overflow:auto;">' + esc(data.text) + '</div>' +
+      '<div style="display:flex;gap:8px;">' +
+      '<button class="btn btn-primary btn-sm" style="flex:1;justify-content:center;" id="pkCopyBtn">一键复制</button>' +
+      '<button class="btn btn-secondary btn-sm" onclick="resetPickup()">继续取件</button></div>';
+    document.getElementById('pkCopyBtn').onclick = () => copyText(data.text);
+  } else {
+    resEl.innerHTML =
+      '<div class="item-head"><span>已匹配文件</span><span>' + leftDays(data.expires_at) + '</span></div>' +
+      '<div style="font-size:14.5px;font-weight:600;margin:8px 0 3px;word-break:break-all;">' + esc(data.filename) + '</div>' +
+      '<div class="hint" style="margin-bottom:12px;">' + fmtSize(data.size) + ' · 正在自动开始下载...</div>' +
+      '<div style="display:flex;gap:8px;">' +
+      '<a class="btn btn-primary btn-sm" style="flex:1;justify-content:center;" href="' + data.download_url + '">重新下载</a>' +
+      '<button class="btn btn-secondary btn-sm" onclick="resetPickup()">继续取件</button></div>';
+    const a = document.createElement('a');
+    a.href = data.download_url;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  }
+}
 async function doLogin() {
   const token = document.getElementById('tokenInput').value.trim();
   const r = await fetch('/api/login', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({token})});
   if (r.ok) {
+    document.getElementById('pickupView').style.display = 'none';
     document.getElementById('loginView').style.display = 'none';
     document.getElementById('appView').style.display = 'block';
     loadItems();
     connectSSE();
   } else {
-    document.getElementById('loginErr').textContent = '口令不正确';
+    const d = await r.json().catch(() => ({}));
+    document.getElementById('loginErr').textContent = d.error || '口令不正确';
   }
 }
 async function doLogout() {
@@ -1030,10 +1468,10 @@ async function doLogout() {
 async function loadItems() {
   const r = await fetch('/api/items');
   if (r.status === 401) {
-    document.getElementById('loginView').style.display = 'block';
-    document.getElementById('appView').style.display = 'none';
+    showPickupView();
     return;
   }
+  document.getElementById('pickupView').style.display = 'none';
   document.getElementById('loginView').style.display = 'none';
   document.getElementById('appView').style.display = 'block';
   const items = await r.json();
@@ -1049,7 +1487,8 @@ async function loadItems() {
     card.className = 'item';
     card.style.animationDelay = Math.min(idx * 30, 240) + 'ms';
     idx++;
-    const head = '<div class="item-head"><span class="sender-pill">' + esc(it.sender || 'Web') + ' · ' + fmtTime(it.created_at) + '</span><span>' + leftDays(it.expires_at) + '</span></div>';
+    const codeBadge = it.code ? '<span class="code-badge" data-code="' + esc(it.code) + '" title="点击复制取件码">取件码 ' + esc(it.code) + '</span>' : '';
+    const head = '<div class="item-head"><span class="sender-pill">' + esc(it.sender || 'Web') + ' · ' + fmtTime(it.created_at) + '</span><span style="display:inline-flex;align-items:center;gap:8px;">' + codeBadge + '<span>' + leftDays(it.expires_at) + '</span></span></div>';
     if (it.type === 'text') {
       card.innerHTML = head + '<div class="item-body">' + esc(it.text) + '</div>' +
         '<div class="item-foot"><button class="btn btn-sm btn-secondary" data-copy>复制文字</button><button class="btn btn-sm btn-del" data-del>删除</button></div>';
@@ -1064,6 +1503,8 @@ async function loadItems() {
         '<div class="file-meta"><div class="file-name">' + esc(it.filename) + '</div><div class="file-size">' + fmtSize(it.size) + '</div></div></div>' +
         '<div class="item-foot"><a class="btn btn-sm btn-primary" href="/api/file/' + encodeURIComponent(it.id) + '">直接下载</a><button class="btn btn-sm btn-del" data-del>删除</button></div>';
     }
+    const cb = card.querySelector('[data-code]');
+    if (cb) cb.onclick = () => copyText(cb.getAttribute('data-code'));
     card.querySelector('[data-del]').onclick = async () => {
       await fetch('/api/items/' + encodeURIComponent(it.id), {method:'DELETE'});
       loadItems();

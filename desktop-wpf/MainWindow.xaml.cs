@@ -34,6 +34,7 @@ namespace CnvhkDrop
     public class DropItem
     {
         public string id { get; set; } = "";
+        public string? code { get; set; }
         public string type { get; set; } = "";
         public string? text { get; set; }
         public string? filename { get; set; }
@@ -876,6 +877,42 @@ namespace CnvhkDrop
             });
             Grid.SetColumn(info, 1);
 
+            var rightPanel = new StackPanel
+            {
+                Orientation = System.Windows.Controls.Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+
+            if (!string.IsNullOrEmpty(it.code))
+            {
+                var codePill = new Border
+                {
+                    Background = new SolidColorBrush((MediaColor)System.Windows.Media.ColorConverter.ConvertFromString("#2238BDF8")),
+                    BorderBrush = new SolidColorBrush((MediaColor)System.Windows.Media.ColorConverter.ConvertFromString("#447DD3FC")),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(7),
+                    Padding = new Thickness(6, 2, 6, 2),
+                    Margin = new Thickness(0, 0, 4, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    ToolTip = "点击复制取件码",
+                    Cursor = System.Windows.Input.Cursors.Hand,
+                    Child = new TextBlock
+                    {
+                        Text = it.code,
+                        Foreground = new SolidColorBrush((MediaColor)System.Windows.Media.ColorConverter.ConvertFromString("#BAE6FD")),
+                        FontSize = 11,
+                        FontWeight = FontWeights.Bold
+                    }
+                };
+                codePill.MouseLeftButtonUp += (s, e) =>
+                {
+                    e.Handled = true;
+                    System.Windows.Clipboard.SetText(it.code);
+                    SetStatus($"取件码 {it.code} 已复制 ✓", "#4ADE80", "#34D399");
+                };
+                rightPanel.Children.Add(codePill);
+            }
+
             var delBtn = new System.Windows.Controls.Button
             {
                 Style = (Style)FindResource("IconPillBtn"),
@@ -897,11 +934,12 @@ namespace CnvhkDrop
                 await _http.DeleteAsync($"{_cfg.serverUrl}/api/items/{Uri.EscapeDataString(it.id)}");
                 await RefreshListAsync();
             };
-            Grid.SetColumn(delBtn, 2);
+            rightPanel.Children.Add(delBtn);
+            Grid.SetColumn(rightPanel, 2);
 
             grid.Children.Add(badge);
             grid.Children.Add(info);
-            grid.Children.Add(delBtn);
+            grid.Children.Add(rightPanel);
             card.Child = grid;
 
             card.MouseLeftButtonUp += async (s, e) =>
